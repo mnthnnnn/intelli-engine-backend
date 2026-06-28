@@ -1,0 +1,14 @@
+{
+  "name": "serenelearning-backend",
+  "version": "1.0.0",
+  "description": "Supabase serverless backend for SereneLearning",
+  "private": true,
+  "scripts": {
+    "supabase:start": "supabase start",
+    "supabase:stop": "supabase stop",
+    "supabase:deploy": "supabase functions deploy"
+  },
+  "devDependencies": {
+    "supabase": "^1.145.4"
+  }
+}
