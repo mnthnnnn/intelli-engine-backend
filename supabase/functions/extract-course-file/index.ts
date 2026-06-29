@@ -1,12 +1,13 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { GoogleGenerativeAI } from "npm:@google/generative-ai";
+import OpenAI from "npm:openai";
+import { S3Client, GetObjectCommand } from "npm:@aws-sdk/client-s3";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-const MAX_AI_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_AI_FILE_BYTES = 20 * 1024 * 1024; // OpenAI typical limit for direct payloads
 
 function formatError(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -31,9 +32,9 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   try {
-    const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY");
-    if (!GEMINI_API_KEY) {
-      console.warn("GEMINI_API_KEY not configured. Using MOCK data.");
+    const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY");
+    if (!OPENAI_API_KEY) {
+      console.warn("OPENAI_API_KEY not configured. Using MOCK data.");
       return new Response(JSON.stringify({ text: "Mock extracted text from PDF. This is placeholder data because the AI API key is missing." }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
@@ -51,50 +52,58 @@ Deno.serve(async (req) => {
       return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
-    const { path, fileName, mimeType, fileSize } = await req.json();
+    const { path, fileName, mimeType } = await req.json();
     if (!path || typeof path !== "string") throw new Error("path is required");
     if (!path.startsWith(`${userData.user.id}/`)) throw new Error("File access denied");
-    if (Number(fileSize || 0) > MAX_AI_FILE_BYTES) {
-      throw new Error("This file is too large for AI extraction. Please upload a smaller file or split large videos into shorter clips.");
-    }
 
-    const { data: fileBlob, error: downloadErr } = await supabase.storage.from("course-uploads").download(path);
-    if (downloadErr || !fileBlob) throw downloadErr || new Error("Could not download uploaded file");
-    if (fileBlob.size > MAX_AI_FILE_BYTES) {
-      throw new Error("This file is too large for AI extraction. Please upload a smaller file or split large videos into shorter clips.");
-    }
-
-    const resolvedMime = mimeType || fileBlob.type || "application/octet-stream";
-    const base64 = arrayBufferToBase64(await fileBlob.arrayBuffer());
-    const filename = fileName || path.split("/").pop() || "uploaded-notes";
-
-    const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({
-      model: "gemini-3.5-flash",
-      systemInstruction: "Extract study-ready source material from uploaded notes. Handle handwritten notes, scanned PDFs, photos, slides, documents, audio, and video. Return only clean extracted content: headings, transcript/visual notes, tables as markdown, formulas, and key points. Do not summarize away details."
+    const client = new S3Client({
+      region: Deno.env.get("AWS_REGION")!,
+      credentials: {
+        accessKeyId: Deno.env.get("AWS_ACCESS_KEY_ID")!,
+        secretAccessKey: Deno.env.get("AWS_SECRET_ACCESS_KEY")!,
+      },
     });
 
-    const aiRes = await model.generateContent([
-      `Extract all usable learning content from this file: ${filename}. If it is video or audio, include the transcript and visible slide/whiteboard text. If it is handwritten or scanned, OCR it carefully.`,
-      { inlineData: { mimeType: resolvedMime, data: base64 } }
-    ]);
+    const command = new GetObjectCommand({
+      Bucket: Deno.env.get("AWS_S3_BUCKET")!,
+      Key: path,
+    });
 
-    const text = aiRes.response.text().trim();
+    const s3Response = await client.send(command);
+    if (!s3Response.Body) throw new Error("Could not download uploaded file from S3");
+
+    const byteArray = await s3Response.Body.transformToByteArray();
+    
+    const resolvedMime = mimeType || s3Response.ContentType || "application/octet-stream";
+    const base64 = arrayBufferToBase64(byteArray.buffer);
+    const filename = fileName || path.split("/").pop() || "uploaded-notes";
+
+    const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
+    
+    // For images, we can pass it natively. For text/pdfs, we'll try to pass it in a similar way, 
+    // but note that OpenAI's vision API officially supports images primarily in this format.
+    const response = await openai.chat.completions.create({
+      model: "gpt-4o",
+      messages: [
+        { 
+          role: "system", 
+          content: "Extract study-ready source material from uploaded notes. Handle handwritten notes, scanned PDFs, photos, slides, documents. Return only clean extracted content: headings, transcript/visual notes, tables as markdown, formulas, and key points. Do not summarize away details." 
+        },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: `Extract all usable learning content from this file: ${filename}. If it is handwritten or scanned, OCR it carefully.` },
+            { type: "image_url", image_url: { url: `data:${resolvedMime};base64,${base64}` } }
+          ]
+        }
+      ]
+    });
+
+    const text = response.choices[0]?.message?.content?.trim() || "";
     if (text.length < 40) throw new Error("Could not extract enough readable content from this file.");
 
     return new Response(JSON.stringify({ text }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
   } catch (e: any) {
-    if (e.message && e.message.includes("not found")) {
-      try {
-        const key = Deno.env.get("GEMINI_API_KEY");
-        const listRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
-        const listJson = await listRes.json();
-        const models = (listJson.models || []).map((m: any) => m.name.replace('models/', '')).filter((n: string) => n.includes("flash") || n.includes("pro")).join(', ');
-        return new Response(JSON.stringify({ error: `Model not found. Your API key only supports: ${models}` }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
-      } catch (err) {
-        // fallback
-      }
-    }
     return new Response(JSON.stringify({ error: formatError(e) }), { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } });
   }
 });

@@ -8,8 +8,9 @@ const corsHeaders = {
 };
 
 const SYSTEM_PROMPT = `You are an elite curriculum architect for SereneLearning.
-You receive UNSTRUCTURED, messy documentation (lecture notes, training docs, raw text).
-Your job: clean up grammar, reorganize sequence logic, and produce EXACTLY 10 sequential, comprehensive chapters.
+You receive a COURSE TITLE and some UNSTRUCTURED source material.
+Your job is to produce EXACTLY 10 sequential, comprehensive chapters.
+CRITICAL RULE: The content of the chapters MUST be strictly based on the provided RAW SOURCE MATERIAL. You must NOT hallucinate or generate information that is not present in or directly supported by the uploaded source material. The COURSE TITLE provides context, but the source material is your sole source of truth. Do not include random, weird, or unrelated topics.
 For EVERY chapter, also generate a highly relevant structural diagram in raw Mermaid.js syntax.
 
 STRICT MERMAID RULES (violating these breaks the render):
@@ -90,10 +91,15 @@ Deno.serve(async (req) => {
         });
       }
     } else {
-      // Truncate to safe size
-      const text = String(rawText).slice(0, 120_000);
+      // No limit on text size
+      const text = String(rawText);
 
-      const userPrompt = `TITLE: ${title || "Untitled Course"}\n\nRAW SOURCE MATERIAL:\n${text}\n\nGenerate exactly 10 chapters. Each chapter_content must be comprehensive instructional markdown (use ## headings, lists, examples). Each diagram_code must be valid Mermaid syntax (start with "flowchart TD" or "graph LR"). Do NOT wrap diagram_code in markdown fences.`;
+      const userPrompt = `COURSE TITLE: "${title || "Untitled Course"}"
+      
+RAW SOURCE MATERIAL:
+${text}
+
+Generate exactly 10 chapters. Make sure the chapters are strictly derived from the RAW SOURCE MATERIAL provided above. Do not invent details that are not in the text. Each chapter_content must be comprehensive instructional markdown (use ## headings, lists, examples). Each diagram_code must be valid Mermaid syntax (start with "flowchart TD" or "graph LR"). Do NOT wrap diagram_code in markdown fences.`;
 
       const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
       const response = await openai.chat.completions.create({
