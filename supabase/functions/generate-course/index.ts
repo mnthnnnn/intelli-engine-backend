@@ -9,7 +9,7 @@ const corsHeaders = {
 
 const SYSTEM_PROMPT = `You are an elite curriculum architect for SereneLearning.
 You receive a COURSE TITLE and some UNSTRUCTURED source material.
-Your job is to produce EXACTLY 10 sequential, comprehensive chapters.
+Your job is to produce sequential, comprehensive chapters based ONLY on the source material.
 CRITICAL RULE: The content of the chapters MUST be strictly based on the provided RAW SOURCE MATERIAL. You must NOT hallucinate or generate information that is not present in or directly supported by the uploaded source material. The COURSE TITLE provides context, but the source material is your sole source of truth. Do not include random, weird, or unrelated topics.
 For EVERY chapter, also generate a highly relevant structural diagram in raw Mermaid.js syntax.
 
@@ -91,15 +91,15 @@ Deno.serve(async (req) => {
         });
       }
     } else {
-      // No limit on text size
       const text = String(rawText);
+      const numChapters = Math.max(3, Math.min(10, Math.ceil(text.length / 1200)));
 
       const userPrompt = `COURSE TITLE: "${title || "Untitled Course"}"
       
 RAW SOURCE MATERIAL:
 ${text}
 
-Generate exactly 10 chapters. Make sure the chapters are strictly derived from the RAW SOURCE MATERIAL provided above. Do not invent details that are not in the text. Each chapter_content must be comprehensive instructional markdown (use ## headings, lists, examples). Each diagram_code must be valid Mermaid syntax (start with "flowchart TD" or "graph LR"). Do NOT wrap diagram_code in markdown fences.`;
+Generate exactly ${numChapters} chapters. Make sure the chapters are strictly derived from the RAW SOURCE MATERIAL provided above. Do not invent details that are not in the text. Each chapter_content must be comprehensive instructional markdown (use ## headings, lists, examples). Each diagram_code must be valid Mermaid syntax (start with "flowchart TD" or "graph LR"). Do NOT wrap diagram_code in markdown fences.`;
 
       const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
       const response = await openai.chat.completions.create({
@@ -142,18 +142,6 @@ Generate exactly 10 chapters. Make sure the chapters are strictly derived from t
       const parsed = JSON.parse(responseText || "{}");
       if (!parsed?.chapters) throw new Error("AI did not return course chapters");
       chapters = parsed.chapters || [];
-      if (chapters.length !== 10) {
-        chapters = chapters.slice(0, 10);
-        while (chapters.length < 10) {
-          const n = chapters.length + 1;
-          chapters.push({
-            chapter_number: n,
-            chapter_title: `Chapter ${n}`,
-            chapter_content: "_Content unavailable — please regenerate._",
-            diagram_code: "flowchart TD\n  A[Start] --> B[End]",
-          });
-        }
-      }
     }
 
     const rows = chapters.map((c, i) => ({
@@ -167,7 +155,7 @@ Generate exactly 10 chapters. Make sure the chapters are strictly derived from t
     const { error: insErr } = await supabase.from("chapters").insert(rows);
     if (insErr) throw insErr;
 
-    await supabase.from("courses").update({ status: "ready", total_chapters: 10 }).eq("id", courseId);
+    await supabase.from("courses").update({ status: "ready", total_chapters: chapters.length }).eq("id", courseId);
 
     return new Response(JSON.stringify({ success: true, count: chapters.length }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
